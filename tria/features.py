@@ -1,5 +1,7 @@
+import numpy as np
 import torch
 from audiotools import AudioSignal
+from sklearn.decomposition import NMF
 
 from .dsp import resample
 
@@ -23,7 +25,7 @@ def _moving_average(x: torch.Tensor, window_length: int):
         return x
     n_feats = x.shape[1]
     kernel = torch.ones(
-        (n_feats, 1, window_length), 
+        (n_feats, 1, window_length),
         device=x.device, dtype=x.dtype
     ) / window_length
 
@@ -35,6 +37,34 @@ def _moving_average(x: torch.Tensor, window_length: int):
     return torch.nn.functional.conv1d(x_pad, kernel, groups=n_feats)
 
 
+@torch.no_grad()
+def _nmf_activations(mel: torch.Tensor, n_components: int, max_iter: int):
+    """Fit sklearn NMF per example; return frequency-ordered activations."""
+    spectra = mel.detach().float().cpu().numpy()
+    activations = []
+    for spectrum in spectra:
+        if not np.any(spectrum):
+            activations.append(np.zeros((n_components, spectrum.shape[1]), dtype=np.float32))
+            continue
+
+        model = NMF(
+            n_components=n_components,
+            beta_loss="kullback-leibler",
+            solver="mu",
+            init="nndsvda" if n_components <= min(spectrum.shape) else "random",
+            random_state=42,
+            max_iter=max_iter,
+        )
+        temporal = model.fit_transform(spectrum.T)  # (n_frames, K)
+        bases = model.components_                    # (K, n_mels)
+        scale = bases.sum(axis=1)
+        centroids = (bases * np.arange(spectrum.shape[0])).sum(axis=1) / np.maximum(scale, 1e-8)
+        order = np.argsort(centroids)
+        activations.append((temporal[:, order] * scale[order]).T)
+
+    return torch.from_numpy(np.stack(activations)).to(device=mel.device, dtype=mel.dtype)
+
+
 # The 'original' TRIA features can be recovered using:
 #  * `slow_ma_ms` = None
 #  * `post_smooth_ms` = None
@@ -43,6 +73,9 @@ def rhythm_features(
     signal: AudioSignal,
     sample_rate: int = 44_100,
     n_bands: int = 2,
+    representation: str = "bands",
+    nmf_components: int = 8,
+    nmf_max_iter: int = 500,
     n_mels: int = 80,
     window_length: int = 1024,
     hop_length: int = 512,
@@ -55,10 +88,9 @@ def rhythm_features(
     legacy_normalize: bool = False,
 ):
     """
-    Extract multi-band 'rhythm' features from audio by adaptively splitting 
-    spectrogram along frequency axis and applying normalization, quantization,
-    and smoothing / sparsity filtering.
-    
+    Extract rhythm features from adaptive frequency bands or NMF activations,
+    then apply normalization, quantization, and smoothing / sparsity filtering.
+
     Parameters
     ----------
     signal : AudioSignal
@@ -67,6 +99,12 @@ def rhythm_features(
         Sample rate at which to extract features
     n_bands : int
         Number of frequency bands into which to adaptively divide spectrogram
+    representation : str
+        "bands" for the original frequency bands, or "nmf" for NMF activations
+    nmf_components : int
+        Number of NMF activation channels (K); must match TRIA.n_feats
+    nmf_max_iter : int
+        Maximum number of scikit-learn NMF iterations per example
     n_mels : int
         Number of base mel frequency bins in spectrogram
     window_length : int
@@ -74,10 +112,10 @@ def rhythm_features(
     hop_length : int
         Spectrogram hop length
     normalize_quantile : float
-        Optionally normalize each band relative to top-p largest magnitude 
+        Optionally normalize each band relative to top-p largest magnitude
         rather than absolute max
     quantization_levels : int
-        Number of bins into which feature magnitudes are quantized
+        Number of bins for band features; NMF features remain continuous
     clamp_max : float
         Maximum allowed spectrogram magnitude
     eps : float
@@ -88,12 +126,16 @@ def rhythm_features(
     post_smooth_ms : float
         Smoothing filter length in milliseconds for transient smoothing
     legacy_normalize : bool
-        If `True`, use mean/std and sigmoid normalization as described in 
+        If `True`, use mean/std and sigmoid normalization as described in
         original TRIA paper
     """
 
     assert n_bands >= 1
     assert quantization_levels >= 2
+    if representation not in ("bands", "nmf"):
+        raise ValueError(f"Unknown rhythm representation: {representation}")
+    if representation == "nmf" and (not 1 <= nmf_components <= n_mels or nmf_max_iter < 1):
+        raise ValueError("NMF requires 1 <= nmf_components <= n_mels and nmf_max_iter >= 1")
 
     # Loudness normalization
     signal = resample(signal.clone().to_mono(), sample_rate).normalize(-16.)
@@ -116,39 +158,42 @@ def rhythm_features(
         # Compress logarithmically
         mel = torch.log1p(mel) / torch.log1p(torch.tensor(clamp_max, device=mel.device, dtype=mel.dtype))
 
-    # Split spectrogram into bands adaptively
-    energy_per_bin = mel.mean(dim=-1)          # (n_batch, n_mels)
-    cum = energy_per_bin.cumsum(dim=1)         # (n_batch, n_mels)
-    total = cum[:, -1:]                        # (n_batch, 1)
-
-    if n_bands == 1:
-        bands = mel.sum(dim=1, keepdim=True)                   # (n_batch, 1, n_frames)
+    if representation == "nmf":
+        bands = _nmf_activations(mel, nmf_components, nmf_max_iter)
     else:
-        targets = torch.linspace(
-            1.0 / n_bands, (n_bands - 1) / n_bands, n_bands - 1,
-            device=mel.device, dtype=mel.dtype
-        )[None, :] * total                                     # (n_batch, n_bands-1)
+        # Split spectrogram into bands adaptively
+        energy_per_bin = mel.mean(dim=-1)          # (n_batch, n_mels)
+        cum = energy_per_bin.cumsum(dim=1)         # (n_batch, n_mels)
+        total = cum[:, -1:]                        # (n_batch, 1)
 
-        edges = torch.searchsorted(cum, targets, right=False)  # (n_batch, n_bands-1)
+        if n_bands == 1:
+            bands = mel.sum(dim=1, keepdim=True)                   # (n_batch, 1, n_frames)
+        else:
+            targets = torch.linspace(
+                1.0 / n_bands, (n_bands - 1) / n_bands, n_bands - 1,
+                device=mel.device, dtype=mel.dtype
+            )[None, :] * total                                     # (n_batch, n_bands-1)
 
-        cuts = torch.cat(
-            [
-                torch.zeros(n_batch, 1, dtype=torch.long, device=mel.device),
-                edges + 1,
-                torch.full((n_batch, 1), mel.size(1), dtype=torch.long, device=mel.device),
-            ],
-            dim=1
-        )  # (n_batch, n_bands+1)
+            edges = torch.searchsorted(cum, targets, right=False)  # (n_batch, n_bands-1)
 
-        prefix = mel.cumsum(dim=1)  # (n_batch, n_mels, n_frames)
-        prefix_pad = torch.cat(
-            [torch.zeros(n_batch, 1, n_frames, device=mel.device, dtype=mel.dtype), prefix],
-            dim=1
-        )
+            cuts = torch.cat(
+                [
+                    torch.zeros(n_batch, 1, dtype=torch.long, device=mel.device),
+                    edges + 1,
+                    torch.full((n_batch, 1), mel.size(1), dtype=torch.long, device=mel.device),
+                ],
+                dim=1
+            )  # (n_batch, n_bands+1)
 
-        a_idx = cuts[:, :-1].unsqueeze(-1).expand(n_batch, n_bands, n_frames)
-        b_idx = cuts[:, 1: ].unsqueeze(-1).expand(n_batch, n_bands, n_frames)
-        bands = prefix_pad.gather(1, b_idx) - prefix_pad.gather(1, a_idx)  # (n_batch, n_bands, n_frames)
+            prefix = mel.cumsum(dim=1)  # (n_batch, n_mels, n_frames)
+            prefix_pad = torch.cat(
+                [torch.zeros(n_batch, 1, n_frames, device=mel.device, dtype=mel.dtype), prefix],
+                dim=1
+            )
+
+            a_idx = cuts[:, :-1].unsqueeze(-1).expand(n_batch, n_bands, n_frames)
+            b_idx = cuts[:, 1: ].unsqueeze(-1).expand(n_batch, n_bands, n_frames)
+            bands = prefix_pad.gather(1, b_idx) - prefix_pad.gather(1, a_idx)  # (n_batch, n_bands, n_frames)
 
     # Emphasize transients by subtracting smoothed features
     transient = bands.clone()
@@ -171,7 +216,7 @@ def rhythm_features(
         mean = transient.mean(dim=-1, keepdim=True)
         std = transient.std(dim=-1, keepdim=True).clamp_min(eps)
         transient = torch.sigmoid((transient - mean) / std)
-    
+
     else:
         # Quantile-based normalization
         q = torch.quantile(
@@ -182,7 +227,10 @@ def rhythm_features(
         ).clamp_min(eps)
         transient = (transient / q).clamp(0.0, 1.0)
 
-    # Quantize feature intensities into bins to ensure a tight information
+    if representation == "nmf":
+        return transient
+
+    # Quantize band feature intensities into bins to ensure a tight information
     # bottleneck
     steps = quantization_levels - 1
     return torch.round(transient * steps) / steps

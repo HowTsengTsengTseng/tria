@@ -1,6 +1,7 @@
 argbind
 descript-audiotools
 numpy
+scikit-learn
 primePy
 torch
 torchaudio

@@ -118,6 +118,34 @@ export CUDA_VISIBLE_DEVICES=0
 python scripts/train.py --args.load conf/paper_exp/small_musdb_2b.yml
 ```
 
+### NMF Training
+
+To train with NMF activation features (K=8) in place of the frequency bands, use:
+
+```
+python scripts/train.py --args.load conf/paper_exp/small_musdb_nmf8.yml
+```
+
+NMF features remain continuous after normalization; the 33-level quantization
+is used only for frequency-band features.
+
+For a different K, set `rhythm_features.nmf_components` and `TRIA.n_feats` to the
+same value in that config. The config sets scikit-learn NMF `max_iter` to 500.
+Each audio example is factorized independently on the CPU at training and
+inference time, so this adds feature-extraction cost; the NMF components are
+ordered by their spectral centroid to make channel order more consistent.
+Use the same NMF settings when extracting prompts for the trained model.
+
+To train K=3, 5, and 7 sequentially (one full 120,000-iteration run per K), run:
+
+```
+bash scripts/train_nmf_k_sweep.sh
+```
+
+Each run saves its config and checkpoints under `runs/nmf_k3/`, `runs/nmf_k5/`,
+or `runs/nmf_k7/`. The latest model is at `runs/nmf_kK/latest/model.pt`.
+The script uses the active `python` environment and respects `CUDA_VISIBLE_DEVICES`.
+
 ### Multi-GPU Training
 
 You can train on multiple GPUs (e.g. 2) with:
