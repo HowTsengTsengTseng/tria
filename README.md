@@ -35,6 +35,20 @@ Launch the [Gradio](https://www.gradio.app/) interface:
 python app.py
 ```
 
+For the trained NMF K=3 checkpoint, run CPU inference on the AVP example from
+the `NMF_tests` directory with the project dependencies installed:
+
+```
+cd tria_nmf_test
+python scripts/infer_nmf_cpu.py
+```
+
+The script uses `../tria_nmf_k3/best/model.pt`, the AVP Participant 1
+improvisation as its rhythm input, and `assets/drums/drums_1.wav` as its drum
+timbre prompt. It writes `../tria_nmf_k3/P1_Improvisation_Personal_generated.wav`.
+Use `--input`, `--timbre`, `--checkpoint`, and `--output` to change the paths.
+The 8-second input is generated in windows to fit the model's 6-second context.
+
 ## Training
 
 ### Download Datasets
@@ -135,6 +149,13 @@ Each audio example is factorized independently on the CPU at training and
 inference time, so this adds feature-extraction cost; the NMF components are
 ordered by their spectral centroid to make channel order more consistent.
 Use the same NMF settings when extracting prompts for the trained model.
+
+NMF activations are cached in each training process for identical mel inputs.
+`rhythm_features.nmf_cache_max_items` limits the entries in each of the train,
+validation, and sample caches (set it to 0 to disable caching). The validation
+excerpts repeat across evaluations and can reuse their NMF results. Training
+uses randomized rhythm augmentations, so most augmented inputs are distinct and
+must still be factorized; the cache does not remove that training cost.
 
 To train K=3, 5, and 7 sequentially (one full 120,000-iteration run per K), run:
 

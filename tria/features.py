@@ -1,3 +1,6 @@
+from collections import OrderedDict
+from hashlib import blake2b
+
 import numpy as np
 import torch
 from audiotools import AudioSignal
@@ -8,6 +11,8 @@ from .dsp import resample
 ################################################################################
 # Utilities for extracting rhythm feature representations
 ################################################################################
+
+_NMF_CACHES = {}
 
 
 def _moving_average(x: torch.Tensor, window_length: int):
@@ -38,29 +43,52 @@ def _moving_average(x: torch.Tensor, window_length: int):
 
 
 @torch.no_grad()
-def _nmf_activations(mel: torch.Tensor, n_components: int, max_iter: int):
+def _nmf_activations(
+    mel: torch.Tensor,
+    n_components: int,
+    max_iter: int,
+    cache_max_items: int = 4096,
+    cache_namespace: str = "default",
+):
     """Fit sklearn NMF per example; return frequency-ordered activations."""
     spectra = mel.detach().float().cpu().numpy()
     activations = []
+    cache = _NMF_CACHES.setdefault(cache_namespace, OrderedDict()) if cache_max_items else None
     for spectrum in spectra:
-        if not np.any(spectrum):
-            activations.append(np.zeros((n_components, spectrum.shape[1]), dtype=np.float32))
-            continue
+        key = None
+        if cache is not None:
+            # Hash the actual NMF input, not the dataset index: randomized
+            # augmentations of the same excerpt must produce distinct entries.
+            key = (n_components, max_iter, spectrum.shape,
+                   blake2b(spectrum.tobytes(), digest_size=16).digest())
+            if key in cache:
+                cache.move_to_end(key)
+                activations.append(cache[key])
+                continue
 
-        model = NMF(
-            n_components=n_components,
-            beta_loss="kullback-leibler",
-            solver="mu",
-            init="nndsvda" if n_components <= min(spectrum.shape) else "random",
-            random_state=42,
-            max_iter=max_iter,
-        )
-        temporal = model.fit_transform(spectrum.T)  # (n_frames, K)
-        bases = model.components_                    # (K, n_mels)
-        scale = bases.sum(axis=1)
-        centroids = (bases * np.arange(spectrum.shape[0])).sum(axis=1) / np.maximum(scale, 1e-8)
-        order = np.argsort(centroids)
-        activations.append((temporal[:, order] * scale[order]).T)
+        if not np.any(spectrum):
+            activation = np.zeros((n_components, spectrum.shape[1]), dtype=np.float32)
+        else:
+            model = NMF(
+                n_components=n_components,
+                beta_loss="kullback-leibler",
+                solver="mu",
+                init="nndsvda" if n_components <= min(spectrum.shape) else "random",
+                random_state=42,
+                max_iter=max_iter,
+            )
+            temporal = model.fit_transform(spectrum.T)  # (n_frames, K)
+            bases = model.components_                    # (K, n_mels)
+            scale = bases.sum(axis=1)
+            centroids = (bases * np.arange(spectrum.shape[0])).sum(axis=1) / np.maximum(scale, 1e-8)
+            order = np.argsort(centroids)
+            activation = (temporal[:, order] * scale[order]).T
+
+        activations.append(activation)
+        if cache is not None:
+            cache[key] = activation
+            if len(cache) > cache_max_items:
+                cache.popitem(last=False)
 
     return torch.from_numpy(np.stack(activations)).to(device=mel.device, dtype=mel.dtype)
 
@@ -76,6 +104,8 @@ def rhythm_features(
     representation: str = "bands",
     nmf_components: int = 8,
     nmf_max_iter: int = 500,
+    nmf_cache_max_items: int = 4096,
+    nmf_cache_namespace: str = "default",
     n_mels: int = 80,
     window_length: int = 1024,
     hop_length: int = 512,
@@ -105,6 +135,11 @@ def rhythm_features(
         Number of NMF activation channels (K); must match TRIA.n_feats
     nmf_max_iter : int
         Maximum number of scikit-learn NMF iterations per example
+    nmf_cache_max_items : int
+        Maximum number of NMF activation arrays cached per process and namespace;
+        zero disables caching
+    nmf_cache_namespace : str
+        Separate caches for training, validation and sampling
     n_mels : int
         Number of base mel frequency bins in spectrogram
     window_length : int
@@ -136,6 +171,8 @@ def rhythm_features(
         raise ValueError(f"Unknown rhythm representation: {representation}")
     if representation == "nmf" and (not 1 <= nmf_components <= n_mels or nmf_max_iter < 1):
         raise ValueError("NMF requires 1 <= nmf_components <= n_mels and nmf_max_iter >= 1")
+    if nmf_cache_max_items < 0:
+        raise ValueError("nmf_cache_max_items must be nonnegative")
 
     # Loudness normalization
     signal = resample(signal.clone().to_mono(), sample_rate).normalize(-16.)
@@ -159,7 +196,9 @@ def rhythm_features(
         mel = torch.log1p(mel) / torch.log1p(torch.tensor(clamp_max, device=mel.device, dtype=mel.dtype))
 
     if representation == "nmf":
-        bands = _nmf_activations(mel, nmf_components, nmf_max_iter)
+        bands = _nmf_activations(
+            mel, nmf_components, nmf_max_iter, nmf_cache_max_items, nmf_cache_namespace
+        )
     else:
         # Split spectrogram into bands adaptively
         energy_per_bin = mel.mean(dim=-1)          # (n_batch, n_mels)

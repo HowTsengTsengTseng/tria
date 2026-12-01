@@ -267,7 +267,7 @@ def val_loop(batch, state, accel):
     rhythm_prompt = state.val_rhythm_tfm.transform(rhythm_prompt, **rhythm_tfm_kwargs)
 
     # Extract rhythm features
-    feats = rhythm_features(rhythm_prompt)  # (n_batch, n_feats, n_frames')
+    feats = rhythm_features(rhythm_prompt, nmf_cache_namespace="val")  # (n_batch, n_feats, n_frames')
     feats = torch.nn.functional.interpolate(
         feats,
         n_frames,
@@ -399,7 +399,7 @@ def train_loop(state, batch, accel):
         )
 
         # Extract rhythm features
-        feats = rhythm_features(rhythm_prompt)  # (n_batch, n_feats, n_frames')
+        feats = rhythm_features(rhythm_prompt, nmf_cache_namespace="train")  # (n_batch, n_feats, n_frames')
         feats = torch.nn.functional.interpolate(
             feats,
             n_frames,
@@ -588,7 +588,7 @@ def save_samples(
     n_batch, n_codebooks, n_frames = tokens.shape
 
     # Extract rhythm features
-    feats = rhythm_features(signal)
+    feats = rhythm_features(signal, nmf_cache_namespace="sample")
     feats = torch.nn.functional.interpolate(
         feats, n_frames, mode=accel.unwrap(state.model).interp
     )

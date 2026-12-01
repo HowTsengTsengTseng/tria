@@ -49,6 +49,7 @@ rhythm_features.sample_rate: 44100
 rhythm_features.representation: nmf
 rhythm_features.nmf_components: 8
 rhythm_features.nmf_max_iter: 500
+rhythm_features.nmf_cache_max_items: 4096
 rhythm_features.n_mels: 80
 rhythm_features.window_length: 1024
 rhythm_features.hop_length: 512
