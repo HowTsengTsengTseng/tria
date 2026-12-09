@@ -49,6 +49,60 @@ timbre prompt. It writes `../tria_nmf_k3/P1_Improvisation_Personal_generated.wav
 Use `--input`, `--timbre`, `--checkpoint`, and `--output` to change the paths.
 The 8-second input is generated in windows to fit the model's 6-second context.
 
+### NMF evaluation (AVP F1 and MoisesDB KAD)
+
+Use a Python 3.10 or 3.11 environment on the NVIDIA host with a CUDA-enabled
+PyTorch installation. Install `requirements-eval.txt`, and for ADTOF on GPU
+install `onnxruntime-gpu` in place of `onnxruntime`. The evaluation code uses
+the vendored [AV-Benchmark](https://github.com/hkchengrex/av-benchmark) PANN
+Wavegram-Logmel model and LAION-CLAP, with its own KAD implementation. Its
+PANN Cnn14 default, FD-PANN and text/audio CLAP score are **not** the TRIA
+paper's KAD metrics. No KADtk or TensorFlow installation is needed.
+
+Download [MoisesDB](https://github.com/moises-ai/moises-db) separately and run
+`python scripts/setup/consolidate_moises.py` (or provide an existing directory
+of `drums.wav` stems). AVP can be downloaded automatically from Zenodo:
+
+```bash
+python scripts/eval_nmf.py --checkpoint=../tria_nmf_k3/best/model.pt \
+    --avp-root=data/avp/AVP_Dataset --download-avp \
+    --download-transcriber --moises-drums=data/moisesdb/moisesdb_v0.1 \
+    --download-kad-weights --device=cuda
+```
+
+`--avp-root=../test1_NMF/AVP_Dataset` uses the dataset already in this
+workspace. Put `HF_TOKEN=...` in `tria_nmf_test/.env` (or export the variable)
+for Hugging Face model downloads. The token is never written to the output.
+The pretrained PANN weight comes from Zenodo, and the LAION-CLAP music weight
+comes from Hugging Face. Offline execution can pass `--pann-weights` and
+`--clap-weights` instead of `--download-kad-weights`; random weights are
+rejected. The fetched AV-Benchmark snapshot is
+`f351b9a6fc6abde746d5f8e1d4c47c883319cb41` (MIT license).
+By default the script generates 500 clips with 2 s MoisesDB timbre prompts
+and at most 4 s AVP rhythm prompts; it measures F1 on the first 250 and KAD
+against 500 independent MoisesDB excerpts. Output WAVs and `metrics.json`
+are under `runs/eval_nmf`. For a quick smoke run use:
+
+```bash
+python scripts/eval_nmf.py --checkpoint=../tria_nmf_k3/best/model.pt \
+    --timbre=assets/drums/drums_1.wav --skip-kad --generate-only \
+    --num-generations=1 --device=cpu
+```
+
+If scoring fails after generation, rerun with `--score-only --output-dir=...`
+and the same dataset/model paths to reuse the saved WAVs and `samples.json`.
+
+F1 includes kick, snare and hi-hat at 30 ms and 100 ms. The paper reports
+only kick and snare; hi-hat is a diagnostic extension. The ONNX conversion of
+ADTOF Frame-RNN uses an approximate local peak picker here, so these F1 values
+and the random sampling scheme are not guaranteed to reproduce the paper's
+exact table values. KAD uses pretrained PANN Wavegram-Logmel and CLAP LAION
+music embeddings; the Gaussian MMD estimator follows KADtk's reference-only
+median bandwidth and 100× scaling. Audio conversion, 4-second excerpts,
+model versions, and sampling can still differ from the published experiment.
+Unbiased KAD can be slightly negative. Embeddings are cached under
+`runs/eval_nmf/kad_cache` and invalidated when input file metadata changes.
+
 ## Training
 
 ### Download Datasets

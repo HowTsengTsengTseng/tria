@@ -1326,7 +1326,7 @@ def on_generate(
 ########################################
 
 
-with gr.Blocks(title="TRIA: The Rhythm In Anything", theme=gr.themes.Soft()) as demo:
+with gr.Blocks(title="TRIA: The Rhythm In Anything") as demo:
     gr.Markdown("# 🥁 TRIA: The Rhythm In Anything 🥁")
     gr.Markdown(
         "Select a **Model**, load **Timbre** + **Rhythm** prompts (record or upload). "
@@ -1341,10 +1341,9 @@ with gr.Blocks(title="TRIA: The Rhythm In Anything", theme=gr.themes.Soft()) as 
                 sources=["upload", "microphone"],
                 type="numpy",
                 label="Timbre Audio",
-                show_download_button=True,
             )
             timbre_spec = gr.Image(
-                label="Timbre Spectrogram", show_download_button=True
+                label="Timbre Spectrogram"
             )
             btn_timbre_ex = gr.Button("Load Example Timbre", variant="secondary")
         with gr.Column():
@@ -1353,10 +1352,9 @@ with gr.Blocks(title="TRIA: The Rhythm In Anything", theme=gr.themes.Soft()) as 
                 sources=["upload", "microphone"],
                 type="numpy",
                 label="Rhythm Audio",
-                show_download_button=True,
             )
             rhythm_spec = gr.Image(
-                label="Rhythm Spectrogram", show_download_button=True
+                label="Rhythm Spectrogram"
             )
             btn_rhythm_ex = gr.Button("Load Example Rhythm", variant="secondary")
 
@@ -1370,25 +1368,22 @@ with gr.Blocks(title="TRIA: The Rhythm In Anything", theme=gr.themes.Soft()) as 
                 type="numpy",
                 label="Generated #1",
                 interactive=False,
-                show_download_button=True,
             )
-            out_spec_1 = gr.Image(label="Spectrogram #1", show_download_button=True)
+            out_spec_1 = gr.Image(label="Spectrogram #1")
         with gr.Column():
             out_audio_2 = gr.Audio(
                 type="numpy",
                 label="Generated #2",
                 interactive=False,
-                show_download_button=True,
             )
-            out_spec_2 = gr.Image(label="Spectrogram #2", show_download_button=True)
+            out_spec_2 = gr.Image(label="Spectrogram #2")
         with gr.Column():
             out_audio_3 = gr.Audio(
                 type="numpy",
                 label="Generated #3",
                 interactive=False,
-                show_download_button=True,
             )
-            out_spec_3 = gr.Image(label="Spectrogram #3", show_download_button=True)
+            out_spec_3 = gr.Image(label="Spectrogram #3")
     params_text = gr.Markdown("")
 
     # Controls bottom: 2 columns (left: Model + Sampling + Audio; right: Schedule)
@@ -1570,4 +1565,4 @@ with gr.Blocks(title="TRIA: The Rhythm In Anything", theme=gr.themes.Soft()) as 
     )
 
 if __name__ == "__main__":
-    demo.queue().launch(share=True)
+    demo.queue().launch(share=False, theme=gr.themes.Soft())

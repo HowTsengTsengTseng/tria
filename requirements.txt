@@ -9,3 +9,4 @@ tqdm
 tensorboard
 jupyterlab
 gradio
+httpx[socks]
